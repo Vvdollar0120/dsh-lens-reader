@@ -1,0 +1,55 @@
+{
+  "name": "dsh-lens-reader",
+  "version": "0.6.17",
+  "private": true,
+  "type": "module",
+  "description": "Lens 阅读器 — a quiet local document reader for DeepSeek Harness: PDF/DOCX/EPUB/Markdown/HTML/text/image with a resizable AI rail (translate / explain / summarize a selection or a drawn region, quote passages into context, chat with document retrieval, instruction-based editing).",
+  "license": "MIT",
+  "author": "cbh",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "reader",
+    "pdf",
+    "docx",
+    "epub",
+    "translate",
+    "ai-reader"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "vendor/*",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "docs/**",
+    "README.md",
+    "LICENSE",
+    "README.en.md",
+    "screenshots.json",
+    "icon-512.png"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  },
+  "dependencies": {
+    "mammoth": "^1.9.0",
+    "marked": "^15.0.7",
+    "fflate": "^0.8.2",
+    "pdfjs-dist": "^3.11.174"
+  }
+}

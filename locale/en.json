@@ -1,0 +1,14 @@
+{
+  "meta": {
+    "title": "Lens Reader",
+    "description": "A quiet local document reader: PDF / DOCX / EPUB / Markdown / HTML / text / images, with selection translate, region summarization, instruction-based editing, plus a lens_reader agent tool and reading context."
+  },
+  "panel": {
+    "title": "Lens Reader",
+    "open": "Open",
+    "browse": "Choose file",
+    "recent": "Recent",
+    "empty": "Drop a file here, or paste an absolute path",
+    "placeholder": "Paste an absolute file path and press Enter…"
+  }
+}

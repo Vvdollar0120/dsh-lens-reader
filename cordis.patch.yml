@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-lens-reader
+      name: 'dsh-lens-reader'
+      config: {}

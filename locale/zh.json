@@ -1,0 +1,14 @@
+{
+  "meta": {
+    "title": "Lens 阅读器",
+    "description": "本地文档阅读面板：PDF / DOCX / EPUB / Markdown / HTML / 文本 / 图片，划词翻译、框选总结、按指令改写，并给对话提供 lens_reader 工具与阅读上下文。"
+  },
+  "panel": {
+    "title": "Lens 阅读器",
+    "open": "打开",
+    "browse": "选择文件",
+    "recent": "最近阅读",
+    "empty": "把文件拖进来，或输入绝对路径",
+    "placeholder": "输入本地文件绝对路径后回车…"
+  }
+}
