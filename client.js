@@ -23,7 +23,7 @@ window.__ModuleLoader__.load({
 			highlights: 'lens-reader:highlights',
 			pending: 'lens-reader:pending',
 		}
-		const CLIENT_VERSION = '0.6.17'
+		const CLIENT_VERSION = '0.6.18'
 		try { console.info(`[lens-reader] client v${CLIENT_VERSION}`) } catch { /* console unavailable */ }
 
 		// ------------------------------------------------------------- helpers
@@ -1272,6 +1272,27 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 				const undoRef = useRef([])
 				const mainRef = useRef(null)
 				const rootRef = useRef(null)
+				const [leadingPad, setLeadingPad] = useState(0)
+				useEffect(() => {
+					if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return
+					const check = () => {
+						const root = rootRef.current
+						const seat = document.querySelector('[data-shell-leading]')
+						if (!root || !seat) { setLeadingPad(0); return }
+						const a = root.getBoundingClientRect()
+						const b = seat.getBoundingClientRect()
+						const overlap = b.left < a.left + 120 && b.top < a.top + 56 && b.bottom > a.top
+						const pad = overlap ? Math.min(220, Math.max(0, Math.round(b.right - a.left + 10))) : 0
+						setLeadingPad(pad)
+					}
+					let timer = 0
+					const schedule = () => { clearTimeout(timer); timer = setTimeout(check, 80) }
+					check()
+					const mo = new MutationObserver(schedule)
+					mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-sidebar-collapsed'] })
+					window.addEventListener('resize', schedule)
+					return () => { clearTimeout(timer); mo.disconnect(); window.removeEventListener('resize', schedule) }
+				}, [])
 				const abortRef = useRef(null)
 				const docRef = useRef(null)
 				const msgsRef = useRef([])
@@ -2304,7 +2325,7 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 						'--lens-mono-size': `${Math.max(11, (settings.fontSize || 16) - 3)}px`,
 					},
 				},
-					h('div', { className: 'lens-header' },
+					h('div', { className: 'lens-header', style: leadingPad ? { paddingLeft: `${leadingPad}px` } : undefined },
 						doc ? h('button', { type: 'button', className: 'lens-btn', title: t.back, onClick: closeDoc }, Icons.back()) : null,
 						h('div', { className: 'lens-brand' }, Icons.logo(22)),
 						h('div', { className: 'lens-doc' },
