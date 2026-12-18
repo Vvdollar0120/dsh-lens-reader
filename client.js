@@ -1076,10 +1076,16 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 						// conversations) reuses the per-tab cache instead of re-parsing.
 						const cached = readPdfTextCache(path)
 						if (cached) {
-							textParts.current = cached.split('\n\n')
-							textReadyRef.current = true
-							onText?.(cached, textParts.current)
-							return
+							const cachedParts = cached.split('\n\n')
+							// A cache written by an older version (or before OCR finished)
+							// can still be placeholder soup; only trust it when it is clean.
+							const cachedGarbled = cachedParts.some((part) => pdfTextLooksGarbled([{ str: part }]))
+							if (!cachedGarbled) {
+								textParts.current = cachedParts
+								textReadyRef.current = true
+								onText?.(cached, cachedParts)
+								return
+							}
 						}
 						// Background text extraction for the agent tool and context.
 						const parts = []
