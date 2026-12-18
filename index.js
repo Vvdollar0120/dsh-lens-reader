@@ -410,6 +410,86 @@ async function pdfToText(file) {
   }
 }
 
+// ------------------------------------------------------------------- OCR
+//
+// Some PDFs (notably PowerPoint exports that map CJK glyphs to null CIDs)
+// carry a text layer that is technically present but decodes to placeholder
+// characters. The panel detects such pages and asks the Host to read the
+// rendered page with macOS Vision instead of trusting the broken layer.
+
+const ocrCache = new Map()
+let ocrBinPromise = null
+
+async function getOcrBinary() {
+  if (process.platform !== 'darwin') throw new Error('OCR 仅支持 macOS')
+  if (!ocrBinPromise) {
+    ocrBinPromise = (async () => {
+      const { execFile } = await import('node:child_process')
+      const { promisify } = await import('node:util')
+      const run = promisify(execFile)
+      const source = join(HERE, 'ocr.swift')
+      const binDir = join(DATA_DIR, 'bin')
+      await mkdir(binDir, { recursive: true })
+      const bin = join(binDir, `ocr-${process.arch}`)
+      const sourceInfo = await stat(source)
+      const binInfo = await lstat(bin).catch(() => null)
+      if (!binInfo?.isFile() || binInfo.mtimeMs < sourceInfo.mtimeMs) {
+        const tmp = `${bin}.${process.pid}.tmp`
+        await run('swiftc', ['-O', source, '-o', tmp], { timeout: 180_000, maxBuffer: 8 * 1024 * 1024 }).catch((error) => {
+          throw new Error(`无法编译 OCR 组件（需要 Xcode Command Line Tools）：${error?.message ?? error}`)
+        })
+        await rename(tmp, bin)
+      }
+      return bin
+    })().catch((error) => {
+      ocrBinPromise = null
+      throw error
+    })
+  }
+  return ocrBinPromise
+}
+
+async function ocrImage(bytes) {
+  const bin = await getOcrBinary()
+  const file = join(tmpdir(), `lens-ocr-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.img`)
+  await writeFile(file, bytes)
+  try {
+    const { execFile } = await import('node:child_process')
+    const { promisify } = await import('node:util')
+    const run = promisify(execFile)
+    const { stdout } = await run(bin, [file], { timeout: 90_000, maxBuffer: 16 * 1024 * 1024 })
+    const parsed = JSON.parse(String(stdout || '[]'))
+    return Array.isArray(parsed) ? parsed : []
+  } finally {
+    await rm(file, { force: true }).catch(() => {})
+  }
+}
+
+async function handleOcr(req, res) {
+  const body = await readJsonBody(req, 12 * 1024 * 1024).catch(() => null)
+  if (!body || typeof body !== 'object') return fail(res, 400, 'bad request')
+  if (process.platform !== 'darwin') return json(res, 200, { available: false, reason: 'OCR requires macOS' })
+  const key = typeof body.key === 'string' ? body.key.slice(0, 1000) : ''
+  if (key) {
+    const hit = ocrCache.get(key)
+    if (hit) return json(res, 200, { available: true, lines: hit })
+  }
+  const match = /^data:image\/(?:png|jpeg|jpg);base64,([A-Za-z0-9+/=\s]+)$/u.exec(String(body.image || ''))
+  if (!match) return fail(res, 400, 'bad image')
+  const bytes = Buffer.from(match[1].replace(/\s+/gu, ''), 'base64')
+  if (bytes.length < 32 || bytes.length > 10 * 1024 * 1024) return fail(res, 413, 'image too large')
+  try {
+    const lines = await ocrImage(bytes)
+    if (key) {
+      if (ocrCache.size > 300) ocrCache.delete(ocrCache.keys().next().value)
+      ocrCache.set(key, lines)
+    }
+    return json(res, 200, { available: true, lines })
+  } catch (error) {
+    return json(res, 200, { available: false, reason: String(error?.message ?? error) })
+  }
+}
+
 // ------------------------------------------------------------------ AI side
 
 let catalogCache = { at: 0, value: null }
@@ -1947,6 +2027,8 @@ export function apply(ctx) {
             return post ? handleActive(req, res, runtime) : fail(res, 405, 'POST only')
           case 'textcache':
             return post ? handleTextCache(req, res, runtime) : fail(res, 405, 'POST only')
+          case 'ocr':
+            return post ? handleOcr(req, res) : fail(res, 405, 'POST only')
           case 'ai':
             return post ? handleAI(ctx, runtime, req, res) : fail(res, 405, 'POST only')
           default:

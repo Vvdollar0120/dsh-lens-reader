@@ -23,7 +23,7 @@ window.__ModuleLoader__.load({
 			highlights: 'lens-reader:highlights',
 			pending: 'lens-reader:pending',
 		}
-		const CLIENT_VERSION = '0.6.18'
+		const CLIENT_VERSION = '0.6.19'
 		try { console.info(`[lens-reader] client v${CLIENT_VERSION}`) } catch { /* console unavailable */ }
 
 		// ------------------------------------------------------------- helpers
@@ -85,6 +85,7 @@ window.__ModuleLoader__.load({
 			config: (payload) => postJson(`${ROUTE}/config`, payload),
 			active: (payload) => postJson(`${ROUTE}/active`, payload),
 			textcache: (payload) => postJson(`${ROUTE}/textcache`, payload),
+			ocr: (payload) => postJson(`${ROUTE}/ocr`, payload),
 			fileUrl: (path) => `${ROUTE}/file?path=${encode(path)}`,
 			aiStart: (payload) => postJson(`${ROUTE}/ai`, payload),
 			job: (id) => getJson(`${ROUTE}/job?id=${encode(id)}`),
@@ -125,7 +126,7 @@ window.__ModuleLoader__.load({
 			pptxFallback: '这份 PPTX 的原样排版未被转换引擎接受，已按幻灯片文本显示（版式与图片暂不呈现）。', noImageModel: '当前模型不支持图片，已退回纯文本总结',
 				switchModel: '切换模型', effort: '思考强度', files: '文件列表', notes: '我的笔记', back: '返回',
 				highlight: '高亮',
-		notesLoading: '正在加载笔记，请稍候再试', noteEmpty: '还没有高亮笔记：选中文字后点「高亮」即可。', upload: '上传新文件',
+		notesLoading: '正在加载笔记，请稍候再试', noteEmpty: '还没有高亮笔记：选中文字后点「高亮」即可。', notesCleanup: '已自动清理 {n} 条乱码笔记（该 PDF 的文字层损坏）', notesGarbled: '这段文字没有正确识别，请等文字识别完成后再试', upload: '上传新文件',
 				undoHighlight: '已撤销上一处高亮', nothingToUndo: '没有可撤销的高亮',
 				attach: '附文件', attached: '已附加', remove: '移除', hide: '隐藏', show: '显示',
 				noFile: '还没有文件，先打开一份文档。', jump: '跳到该位置',
@@ -166,7 +167,7 @@ window.__ModuleLoader__.load({
 			pptxFallback: 'The layout engine rejected this PPTX, so slide text is shown instead (layout and images are not rendered).', noImageModel: 'This model is text-only; summarized from text instead',
 				switchModel: 'Switch model', effort: 'Effort', files: 'Files', notes: 'Notes', back: 'Back',
 				highlight: 'Highlight',
-		notesLoading: 'Loading your notes, try again in a moment', noteEmpty: 'No highlights yet. Select text and tap Highlight.', upload: 'Upload a file',
+		notesLoading: 'Loading your notes, try again in a moment', noteEmpty: 'No highlights yet. Select text and tap Highlight.', notesCleanup: 'Removed {n} garbled notes (this PDF has a broken text layer)', notesGarbled: 'That text was not recognized correctly — wait for OCR to finish', upload: 'Upload a file',
 				undoHighlight: 'Undid the last highlight', nothingToUndo: 'No highlight to undo',
 				attach: 'Attach', attached: 'Attached', remove: 'Remove', hide: 'Hide', show: 'Show',
 				noFile: 'No file open yet.', jump: 'Jump to',
@@ -352,6 +353,8 @@ window.__ModuleLoader__.load({
 .lens-text-layer span{position:absolute;white-space:pre;color:transparent;transform-origin:0% 0%;cursor:text;}
 .lens-text-layer span::selection{background:rgba(59,110,246,.32);}
 .lens-page-num{position:absolute;right:8px;bottom:6px;font-size:10px;color:rgba(0,0,0,.28);pointer-events:none;font-variant-numeric:tabular-nums;}
+.lens-ocr-chip{position:absolute;left:8px;top:8px;font-size:10.5px;color:var(--lens-fg3);background:rgba(255,255,255,.86);border:1px solid var(--lens-line-soft);border-radius:999px;padding:2px 8px;pointer-events:none;}
+.lens-ocr-chip{position:absolute;right:10px;bottom:22px;font-size:10.5px;color:var(--lens-fg3);background:rgba(255,255,255,.86);border:1px solid var(--lens-line-soft);border-radius:999px;padding:2px 8px;pointer-events:none;backdrop-filter:blur(4px);}
 .lens-textdoc{max-width:82ch;margin:0 auto;font-family:var(--dsw-font-mono, ui-monospace, monospace);font-size:var(--lens-mono-size,13px);line-height:1.75;white-space:pre-wrap;word-break:break-word;color:var(--lens-fg);}
 .lens-img-stage{display:flex;align-items:flex-start;justify-content:center;min-height:100%;}
 .lens-img-stage img{max-width:100%;height:auto;border-radius:8px;box-shadow:var(--lens-shadow);background:#fff;}
@@ -584,6 +587,28 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 			return out.toDataURL('image/png')
 		}
 
+		/** True when a PDF page's text layer is a broken placeholder (PowerPoint CJK exports often map glyphs to null CIDs). */
+		function pdfTextLooksGarbled(items) {
+			let all = ''
+			for (const item of items || []) if (item && typeof item.str === 'string') all += item.str
+			const compact = all.replace(/\s+/gu, '')
+			if (!compact) return true
+			if (/(?:版{3,}|\uFFFD{2,}|\u0000{2,})/u.test(compact)) return true
+			let bad = 0
+			for (const ch of compact) if (ch === '版' || ch === '\uFFFD' || ch === '\u0000') bad += 1
+			return compact.length >= 8 && bad / compact.length > 0.3
+		}
+
+		/** Notes saved from a broken text layer are placeholder soup; skip them and clean them up. */
+		function garbledNoteText(value) {
+			const compact = String(value || '').replace(/\s+/gu, '')
+			if (!compact) return true
+			if (/(?:版{3,}|\uFFFD{2,}|\u0000{2,})/u.test(compact)) return true
+			let bad = 0
+			for (const ch of compact) if (ch === '版' || ch === '\uFFFD' || ch === '\u0000') bad += 1
+			return compact.length >= 6 && bad / compact.length > 0.4
+		}
+
 		/** Paint highlights as real <mark> nodes: whitespace-insensitive matching, works in prose and the PDF text layer. */
 		function paintHighlights(root, items) {
 			if (!root) return 0
@@ -603,6 +628,7 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 				},
 			})
 			const nodes = []
+			const pageOf = []
 			let flat = ''
 			const owner = []
 			const offset = []
@@ -611,41 +637,46 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 				const text = node.nodeValue || ''
 				const index = nodes.length
 				nodes.push(node)
+				const page = node.parentElement?.closest?.('.lens-pdf-page')?.getAttribute('data-page') || ''
 				for (let i = 0; i < text.length; i += 1) {
 					const ch = text[i]
 					if (ch === ' ' || ch === '\n' || ch === '\t' || ch === '\r' || ch === '\u00a0') continue
 					flat += ch
 					owner.push(index)
 					offset.push(i)
+					pageOf.push(page)
 				}
 				node = walker.nextNode()
 			}
 			if (!flat || !nodes.length) return 0
 			const ranges = []
 			for (const item of items) {
+				if (garbledNoteText(item?.text)) continue
 				const needle = String(item.text || '').replace(/\s+/gu, '')
 				if (needle.length < 2) continue
 				const probe = needle.length > 180 ? needle.slice(0, 180) : needle
-				let from = 0
-				for (let hit = 0; hit < 3; hit += 1) {
-					const index = flat.indexOf(probe, from)
-					if (index < 0) break
-					const endIndex = index + probe.length
-					let cursor = index
-					while (cursor < endIndex) {
-						const nodeIndex = owner[cursor]
-						const startOffset = offset[cursor]
-						let next = cursor + 1
-						while (next < endIndex && owner[next] === nodeIndex && offset[next] === offset[next - 1] + 1) next += 1
-						try {
-							const range = document.createRange()
-							range.setStart(nodes[nodeIndex], startOffset)
-							range.setEnd(nodes[nodeIndex], offset[next - 1] + 1)
-							ranges.push(range)
-						} catch { /* detached */ }
-						cursor = next
-					}
-					from = endIndex
+				const wantedPage = item.page ? String(item.page) : ''
+				let index = flat.indexOf(probe)
+				// A note belongs to one page. Searching the whole document used to
+				// paint identical snippets on pages the user never touched.
+				while (index >= 0 && wantedPage && pageOf[index] !== wantedPage) {
+					index = flat.indexOf(probe, index + 1)
+				}
+				if (index < 0) continue
+				const endIndex = index + probe.length
+				let cursor = index
+				while (cursor < endIndex) {
+					const nodeIndex = owner[cursor]
+					const startOffset = offset[cursor]
+					let next = cursor + 1
+					while (next < endIndex && owner[next] === nodeIndex && offset[next] === offset[next - 1] + 1) next += 1
+					try {
+						const range = document.createRange()
+						range.setStart(nodes[nodeIndex], startOffset)
+						range.setEnd(nodes[nodeIndex], offset[next - 1] + 1)
+						ranges.push(range)
+					} catch { /* detached */ }
+					cursor = next
 				}
 			}
 			let painted = 0
@@ -707,13 +738,48 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 
 		const MessageBoxMemo = typeof React.memo === 'function' ? React.memo(MessageBox) : MessageBox
 
-		function PdfPage({ pdfjs, doc, pageNumber, scale, onRendered }) {
+		/** Lay OCR lines over the page image as selectable, highlightable text. */
+		function paintOcrLayer(container, lines, viewport) {
+			if (!container) return
+			container.innerHTML = ''
+			const frag = document.createDocumentFragment()
+			for (const line of lines || []) {
+				const text = String(line?.text || '').trim()
+				if (!text) continue
+				const x = Math.max(0, Math.min(1, Number(line.x) || 0))
+				const y = Math.max(0, Math.min(1, Number(line.y) || 0))
+				const w = Math.max(0, Math.min(1, Number(line.w) || 0))
+				const hgt = Math.max(0.001, Math.min(1, Number(line.h) || 0))
+				const span = document.createElement('span')
+				span.textContent = `${text} `
+				span.dataset.ocr = '1'
+				span.style.left = `${x * viewport.width}px`
+				span.style.top = `${(1 - y - hgt) * viewport.height}px`
+				span.style.fontSize = `${Math.max(7, hgt * viewport.height * 0.86)}px`
+				span.style.fontFamily = 'sans-serif'
+				span.dataset.target = String(w * viewport.width)
+				frag.appendChild(span)
+			}
+			container.appendChild(frag)
+			container.querySelectorAll('span').forEach((span) => {
+				const target = Number(span.dataset.target) || 0
+				const measured = span.getBoundingClientRect().width
+				if (target > 1 && measured > 1) span.style.transform = `scaleX(${(target / measured).toFixed(4)})`
+			})
+		}
+
+		function PdfPage({ pdfjs, doc, pageNumber, scale, path, onRendered, onOcrText }) {
 			const boxRef = useRef(null)
 			const canvasRef = useRef(null)
 			const textRef = useRef(null)
 			const [size, setSize] = useState(null)
 			const [visible, setVisible] = useState(false)
 			const [error, setError] = useState(null)
+			const [ocrState, setOcrState] = useState('idle')
+			const ocrLinesRef = useRef(null)
+			const ocrRequestedRef = useRef(false)
+			const mountedRef = useRef(true)
+			useEffect(() => () => { mountedRef.current = false }, [])
 
 			useEffect(() => {
 				if (!doc) return
@@ -762,37 +828,84 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 					if (cancelled) return
 					const content = await page.getTextContent()
 					if (cancelled) return
+					const garbled = pdfTextLooksGarbled(content.items)
 					const container = textRef.current
 					if (container) {
-						container.innerHTML = ''
-						const frag = document.createDocumentFragment()
-						for (const item of content.items) {
-							if (!item.str) continue
-							const tx = pdfjs.Util.transform(viewport.transform, item.transform)
-							const angle = Math.atan2(tx[1], tx[0])
-							const fontHeight = Math.hypot(tx[2], tx[3])
-							const span = document.createElement('span')
-							span.textContent = item.str
-							span.style.left = `${tx[4]}px`
-							span.style.top = `${tx[5] - fontHeight}px`
-							span.style.fontSize = `${fontHeight}px`
-							span.style.fontFamily = item.fontName ? 'sans-serif' : 'sans-serif'
-							const target = (item.width || 0) * scale
-							if (angle) span.dataset.rot = String(angle)
-							span.dataset.target = String(target)
-							frag.appendChild(span)
+						if (garbled) {
+							if (ocrLinesRef.current) {
+								paintOcrLayer(container, ocrLinesRef.current, viewport)
+								onOcrText?.(pageNumber, ocrLinesRef.current.map((line) => String(line?.text || '')).filter(Boolean).join('\n'))
+							} else {
+								// Never expose placeholder glyphs as selectable text: selecting
+								// them produced garbage notes and bogus highlight matches.
+								container.innerHTML = ''
+							}
+						} else {
+							container.innerHTML = ''
+							const frag = document.createDocumentFragment()
+							for (const item of content.items) {
+								if (!item.str) continue
+								const tx = pdfjs.Util.transform(viewport.transform, item.transform)
+								const angle = Math.atan2(tx[1], tx[0])
+								const fontHeight = Math.hypot(tx[2], tx[3])
+								const span = document.createElement('span')
+								span.textContent = item.str
+								span.style.left = `${tx[4]}px`
+								span.style.top = `${tx[5] - fontHeight}px`
+								span.style.fontSize = `${fontHeight}px`
+								span.style.fontFamily = item.fontName ? 'sans-serif' : 'sans-serif'
+								const target = (item.width || 0) * scale
+								if (angle) span.dataset.rot = String(angle)
+								span.dataset.target = String(target)
+								frag.appendChild(span)
+							}
+							container.appendChild(frag)
+							// Horizontal fit: scale each glyph run to the width pdf.js expects.
+							container.querySelectorAll('span').forEach((span) => {
+								const target = Number(span.dataset.target) || 0
+								const measured = span.getBoundingClientRect().width
+								const rot = Number(span.dataset.rot) || 0
+								const parts = []
+								if (rot) parts.push(`rotate(${rot}rad)`)
+								if (target > 1 && measured > 1) parts.push(`scaleX(${(target / measured).toFixed(4)})`)
+								if (parts.length) span.style.transform = parts.join(' ')
+							})
 						}
-						container.appendChild(frag)
-						// Horizontal fit: scale each glyph run to the width pdf.js expects.
-						const spans = container.querySelectorAll('span')
-						spans.forEach((span) => {
-							const target = Number(span.dataset.target) || 0
-							const measured = span.getBoundingClientRect().width
-							const rot = Number(span.dataset.rot) || 0
-							const parts = []
-							if (rot) parts.push(`rotate(${rot}rad)`)
-							if (target > 1 && measured > 1) parts.push(`scaleX(${(target / measured).toFixed(4)})`)
-							if (parts.length) span.style.transform = parts.join(' ')
+					}
+					if (garbled && !ocrLinesRef.current && !ocrRequestedRef.current) {
+						ocrRequestedRef.current = true
+						setOcrState('pending')
+						const maxW = 1600
+						const down = Math.min(1, maxW / Math.max(1, canvas.width))
+						const off = document.createElement('canvas')
+						off.width = Math.max(1, Math.round(canvas.width * down))
+						off.height = Math.max(1, Math.round(canvas.height * down))
+						off.getContext('2d').drawImage(canvas, 0, 0, off.width, off.height)
+						const image = off.toDataURL('image/jpeg', 0.86)
+						const key = `${path}|${pageNumber}|${doc?.fingerprints?.[0] || ''}`
+						const requestedViewport = viewport
+						// The request intentionally outlives this render effect: a zoom
+						// while OCR is in flight must not cancel the answer and leave the
+						// page stuck on "recognizing". Only an unmount discards it.
+						api.ocr({ key, image }).then((result) => {
+							if (!mountedRef.current) return
+							if (result?.available && Array.isArray(result.lines)) {
+								ocrLinesRef.current = result.lines
+								setOcrState('done')
+								const rect = boxRef.current?.getBoundingClientRect()
+								const vp = rect && rect.width > 0 ? { width: rect.width, height: rect.height } : requestedViewport
+								const layer = textRef.current
+								if (layer) paintOcrLayer(layer, result.lines, vp)
+								onOcrText?.(pageNumber, result.lines.map((line) => String(line?.text || '')).filter(Boolean).join('\n'))
+								try { window.dispatchEvent(new Event('lens-reader:ocr')) } catch { /* ignore */ }
+							} else {
+								ocrRequestedRef.current = false
+								setOcrState('off')
+							}
+						}).catch(() => {
+							if (!mountedRef.current) return
+							ocrRequestedRef.current = false
+							setOcrState('off')
 						})
 					}
 					onRendered?.(pageNumber, content.items.map((i) => i.str).join(''))
@@ -807,12 +920,14 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 					}
 					if (textRef.current) textRef.current.innerHTML = ''
 				}
-			}, [visible, doc, pageNumber, scale, pdfjs])
+			}, [visible, doc, pageNumber, scale, pdfjs, path])
 
 			return h('div', { className: 'lens-pdf-page', ref: boxRef, style: size ? { width: `${Math.floor(size.width)}px`, height: `${Math.floor(size.height)}px` } : { width: '100%', height: '60vh' }, 'data-page': pageNumber },
 				error ? h('div', { style: { padding: 24, color: 'var(--lens-fg3)', fontSize: 12 } }, `第 ${pageNumber} 页渲染失败：${error}`) : null,
 				h('canvas', { ref: canvasRef }),
 				h('div', { className: 'lens-text-layer', ref: textRef }),
+				ocrState === 'pending' ? h('div', { className: 'lens-ocr-chip' }, '正在识别文字…') : null,
+				ocrState === 'off' ? h('div', { className: 'lens-ocr-chip' }, '文字识别不可用') : null,
 				size ? h('div', { className: 'lens-page-num' }, String(pageNumber)) : null,
 			)
 		}
@@ -857,7 +972,37 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 			const [baseWidth, setBaseWidth] = useState(0)
 			const [availWidth, setAvailWidth] = useState(0)
 			const textParts = useRef([])
+			const ocrPagesRef = useRef(new Map())
+			const textReadyRef = useRef(false)
 			const docRef = useRef(null)
+			const pushTimerRef = useRef(null)
+
+			const flushText = () => {
+				if (pushTimerRef.current) {
+					window.clearTimeout(pushTimerRef.current)
+					pushTimerRef.current = null
+				}
+				const parts = textParts.current
+				if (!Array.isArray(parts) || !parts.length) return
+				onText?.(parts.join('\n\n'), parts)
+			}
+
+			const handleOcrText = (pageNumber, text) => {
+				if (!text) return
+				ocrPagesRef.current.set(pageNumber, text)
+				if (!textReadyRef.current) return
+				const parts = textParts.current
+				if (!Array.isArray(parts) || !parts.length) return
+				parts[pageNumber - 1] = text
+				textParts.current = parts
+				// OCR arrives page by page; a full-document text push per page made a
+				// long PDF repeatedly rewrite the cache. Coalesce into one push.
+				if (pushTimerRef.current) return
+				pushTimerRef.current = window.setTimeout(() => {
+					pushTimerRef.current = null
+					flushText()
+				}, 900)
+			}
 
 			// Pages are rendered lazily, but the AI panel sometimes needs a page that
 			// is far outside the viewport (the passage that actually answers the
@@ -909,6 +1054,8 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 				setError(null)
 				setCount(0)
 				textParts.current = []
+				ocrPagesRef.current = new Map()
+				textReadyRef.current = false
 				;(async () => {
 					try {
 						const lib = await loadPdfjs()
@@ -930,6 +1077,7 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 						const cached = readPdfTextCache(path)
 						if (cached) {
 							textParts.current = cached.split('\n\n')
+							textReadyRef.current = true
 							onText?.(cached, textParts.current)
 							return
 						}
@@ -948,22 +1096,83 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 									if (item.hasEOL) { lines.push(line); line = '' }
 								}
 								if (line) lines.push(line)
-								parts.push(lines.join('\n'))
+								parts.push(ocrPagesRef.current.get(i) || lines.join('\n'))
 								if (i % 5 === 0 || i === loaded.numPages) onProgress?.({ pages: loaded.numPages, done: i })
 							} catch {
-								parts.push('')
+								parts.push(ocrPagesRef.current.get(i) || '')
 							}
 						}
-						const text = parts.join('\n\n')
-						textParts.current = parts
-						writePdfTextCache(path, text)
-						onText?.(text, parts)
+						if (alive) {
+							for (const [pageNumber, text] of ocrPagesRef.current) {
+								if (pageNumber >= 1 && pageNumber <= parts.length) parts[pageNumber - 1] = text
+							}
+							const text = parts.join('\n\n')
+							textParts.current = parts
+							textReadyRef.current = true
+							writePdfTextCache(path, text)
+							onText?.(text, parts)
+							// A broken text layer (placeholder CIDs) cannot be repaired from
+							// pdf.js. OCR every damaged page in the background so the AI's
+							// whole-document context and search are not left with "版版版".
+							const garbledPages = []
+							for (let i = 0; i < parts.length; i += 1) {
+								if (pdfTextLooksGarbled([{ str: parts[i] }])) garbledPages.push(i + 1)
+							}
+							if (garbledPages.length) {
+								;(async () => {
+									let sincePush = 0
+									for (const pageNumber of garbledPages) {
+										if (!alive) return
+										try {
+											const page = await loaded.getPage(pageNumber)
+											if (!alive) return
+											const base = page.getViewport({ scale: 1 })
+											const bgScale = Math.min(1.5, Math.max(0.6, 1400 / base.width))
+											const viewport = page.getViewport({ scale: bgScale })
+											const canvas = document.createElement('canvas')
+											canvas.width = Math.floor(viewport.width)
+											canvas.height = Math.floor(viewport.height)
+											const context = canvas.getContext('2d')
+											if (!context) return
+											context.fillStyle = '#ffffff'
+											context.fillRect(0, 0, canvas.width, canvas.height)
+											await page.render({ canvasContext: context, viewport }).promise
+											if (!alive) return
+											const result = await api.ocr({
+												key: `${path}|${pageNumber}|${loaded.fingerprints?.[0] || ''}`,
+												image: canvas.toDataURL('image/jpeg', 0.86),
+											})
+											if (!alive) return
+											const pageText = result?.available && Array.isArray(result.lines)
+												? result.lines.map((line) => String(line?.text || '')).filter(Boolean).join('\n')
+												: ''
+											if (pageText) {
+												ocrPagesRef.current.set(pageNumber, pageText)
+												parts[pageNumber - 1] = pageText
+												textParts.current = parts
+												writePdfTextCache(path, parts.join('\n\n'))
+												sincePush += 1
+												if (sincePush >= 4) {
+													sincePush = 0
+													flushText()
+												}
+											}
+										} catch { /* one bad page must not stop the rest */ }
+									}
+									if (alive && sincePush) flushText()
+								})()
+							}
+						}
 					} catch (e) {
 						if (alive) setError(String(e?.message ?? e))
 					}
 				})()
 				return () => {
 					alive = false
+					if (pushTimerRef.current) {
+						window.clearTimeout(pushTimerRef.current)
+						pushTimerRef.current = null
+					}
 					try { docRef.current?.destroy?.() } catch { /* already gone */ }
 				}
 			}, [path])
@@ -975,7 +1184,7 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 			if (error) return h('div', { className: 'lens-mid' }, `PDF 打开失败：${error}`)
 			if (!doc) return h('div', { className: 'lens-mid' }, h('div', { className: 'lens-spinner' }), '加载 PDF…')
 			const pages = []
-			for (let i = 1; i <= count; i += 1) pages.push(h(PdfPageView, { key: `${path}:${i}`, pdfjs, doc, pageNumber: i, scale }))
+			for (let i = 1; i <= count; i += 1) pages.push(h(PdfPageView, { key: `${path}:${i}`, pdfjs, doc, pageNumber: i, scale, path, onOcrText: handleOcrText }))
 			return h('div', { className: 'lens-page-wrap' }, pages)
 		}
 
@@ -1564,7 +1773,9 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 						setSelBar(null)
 						return
 					}
-					setSelBar({ text: text.slice(0, 8000), x: rect.left + rect.width / 2, y: rect.top })
+					const pageEl = sel.anchorNode?.parentElement?.closest?.('.lens-pdf-page')
+					const selPage = Number(pageEl?.getAttribute('data-page')) || 0
+					setSelBar({ text: text.slice(0, 8000), x: rect.left + rect.width / 2, y: rect.top, page: selPage })
 				}, [regionMode, editMode])
 
 				useEffect(() => {
@@ -1793,11 +2004,12 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 				}
 
 				/** Quotes stay inside the reader: they become context chips above the AI composer. */
-				const quoteText = (text) => {
+				const quoteText = (text, pageOverride) => {
 					const value = String(text || '').trim().slice(0, 4000)
 					if (!value) return
+					if (garbledNoteText(value)) { notify(t.notesGarbled); return }
 					const current = docRef.current
-					const item = { id: `q${Date.now()}`, text: value, page: page || 0, name: current?.name || '' }
+					const item = { id: `q${Date.now()}`, text: value, page: pageOverride || page || 0, name: current?.name || '' }
 					setQuotes((prev) => {
 						const next = [...prev.filter((q) => q.text !== value), item].slice(-8)
 						try {
@@ -1846,15 +2058,23 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 					const path = doc?.path
 					if (!path) { hydratedPathRef.current = null; return }
 					let alive = true
-					let local = []
-					try { local = readStore(LS.highlights, {})[path] || [] } catch { local = [] }
+					let localRaw = []
+					try { localRaw = readStore(LS.highlights, {})[path] || [] } catch { localRaw = [] }
+					const droppedIds = new Set()
+					const dropIfGarbled = (item) => {
+						if (!garbledNoteText(item?.text)) return true
+						droppedIds.add(item?.id || `${item?.page || 0}:${String(item?.text || '').slice(0, 40)}`)
+						return false
+					}
+					const local = (Array.isArray(localRaw) ? localRaw : []).filter(dropIfGarbled)
 					// Show the cached copy immediately, then reconcile with the host
 					// copy (which survives panel unmounts and browser cache eviction).
 					hydratedPathRef.current = null
-					setHighlights(Array.isArray(local) ? local : [])
+					setHighlights(local)
 					api.notes(path).then((data) => {
 						if (!alive) return
-						const server = Array.isArray(data?.notes) ? data.notes : []
+						const serverRaw = Array.isArray(data?.notes) ? data.notes : []
+						const server = serverRaw.filter(dropIfGarbled)
 						// Union, not "server wins": after a panel remount the browser
 						// copy may be newer than the host copy (or vice versa). Keep
 						// every note from either side so a single bad save can never
@@ -1866,7 +2086,12 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 						const merged = [...byId.values()].sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 300)
 						hydratedPathRef.current = path
 						setHighlights(merged)
-						if (merged.length !== server.length) {
+						const dropped = droppedIds.size
+						if (dropped) {
+							try { const all = readStore(LS.highlights, {}); all[path] = merged; writeStore(LS.highlights, all) } catch { /* quota */ }
+							notify(t.notesCleanup.replace('{n}', String(dropped)))
+						}
+						if (merged.length !== serverRaw.length || dropped) {
 							api.saveNotes(path, merged, merged.length === 0).catch(() => {})
 						}
 					}).catch(() => {
@@ -1890,12 +2115,13 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 					return Boolean(path) && hydratedPathRef.current === path
 				}
 
-				const addHighlight = (text) => {
+				const addHighlight = (text, pageOverride) => {
 					const value = String(text || '').trim().slice(0, 4000)
 					if (!value) return
+					if (garbledNoteText(value)) { notify(t.notesGarbled); return }
 					if (!notesReady()) { notify(t.notesLoading); return }
 					const current = docRef.current
-					const item = { id: `h${Date.now()}`, text: value, page: page || 0, name: current?.name || '', at: Date.now() }
+					const item = { id: `h${Date.now()}`, text: value, page: pageOverride || page || 0, name: current?.name || '', at: Date.now() }
 					undoRef.current = [...undoRef.current, { path: current?.path, id: item.id }].slice(-100)
 					setHighlights((prev) => {
 						const next = [item, ...prev].slice(0, 300)
@@ -1960,7 +2186,11 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 					}
 					paint()
 					const timers = [120, 420, 1200, 2400].map((delay) => window.setTimeout(paint, delay))
-					return () => timers.forEach((id) => window.clearTimeout(id))
+					window.addEventListener('lens-reader:ocr', paint)
+					return () => {
+						timers.forEach((id) => window.clearTimeout(id))
+						window.removeEventListener('lens-reader:ocr', paint)
+					}
 				}, [highlights, doc?.path, doc?.html, pdfScale, pdfProgress?.done, page, status])
 
 				const attachFiles = async (fileList) => {
@@ -2600,9 +2830,9 @@ mark.lens-hl{background:linear-gradient(transparent 6%, #ffe066 6%);color:inheri
 						h('button', { type: 'button', className: 'lens-btn', onClick: () => { runAI({ mode: 'translate', text: selBar.text }); setSelBar(null) } }, t.translate),
 						h('button', { type: 'button', className: 'lens-btn', onClick: () => { runAI({ mode: 'explain', text: selBar.text }); setSelBar(null) } }, t.explain),
 						h('button', { type: 'button', className: 'lens-btn', onClick: () => { runAI({ mode: 'summarize', text: selBar.text }); setSelBar(null) } }, t.summarize),
-						h('button', { type: 'button', className: 'lens-btn', title: t.highlight, onClick: () => addHighlight(selBar.text) }, Icons.highlight(), h('span', { className: 'lens-btn-label' }, t.highlight)),
+						h('button', { type: 'button', className: 'lens-btn', title: t.highlight, onClick: () => addHighlight(selBar.text, selBar.page) }, Icons.highlight(), h('span', { className: 'lens-btn-label' }, t.highlight)),
 						h('button', { type: 'button', className: 'lens-btn', title: t.copy, onClick: () => { copyText(selBar.text); setSelBar(null) } }, Icons.copy()),
-						h('button', { type: 'button', className: 'lens-btn', title: t.quote, onClick: () => { quoteText(selBar.text); setSelBar(null) } }, Icons.quote()),
+						h('button', { type: 'button', className: 'lens-btn', title: t.quote, onClick: () => { quoteText(selBar.text, selBar.page); setSelBar(null) } }, Icons.quote()),
 					) : null,
 					showOpen ? h(FileDialog, {
 						t,
